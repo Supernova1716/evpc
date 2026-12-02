@@ -1,6 +1,6 @@
 // EvPC servis çalışanı: uygulama dosyalarını önbelleğe alır, böylece hızlı açılır.
 // Önce ağdan dener, ağ yoksa önbellekten açar.
-const CACHE = "evpc-v4";
+const CACHE = "evpc-v3";
 const FILES = [
   "./",
   "./index.html",
