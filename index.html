@@ -45,12 +45,16 @@
   button.ghost{background:transparent;border:1px solid var(--line);color:var(--text)}
   button.ghost:hover{background:var(--panel2)}
   button.small{width:auto;padding:7px 12px;font-size:13px;font-weight:500}
+  button.danger{background:#c94a43}
+  button.danger:hover{background:#b23d36}
+  button.danger.armed{background:#e5534b;animation:armed 0.8s infinite alternate}
+  @keyframes armed{from{opacity:1}to{opacity:.75}}
   .err{color:var(--off);font-size:13px;margin-top:10px;min-height:18px}
   details{margin-top:6px}
   summary{cursor:pointer;color:var(--muted);font-size:13px;margin-top:12px}
 
-  .chips{display:flex;gap:8px;margin-bottom:14px}
-  .chip{flex:1;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 12px;font-size:13px;color:var(--muted);display:flex;align-items:center;gap:8px}
+  .chips{display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap}
+  .chip{flex:1 1 30%;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 10px;font-size:12px;color:var(--muted);display:flex;align-items:center;gap:8px}
   .dot{width:9px;height:9px;border-radius:50%;background:var(--muted);flex:none}
   .dot.ok{background:var(--ok);box-shadow:0 0 8px var(--ok)}
   .dot.off{background:var(--off)}
@@ -65,6 +69,9 @@
   .pc.off .pcicon svg{stroke:var(--off)}
   .pc.waking .pcicon{border-color:var(--warn);animation:pulse 1.4s infinite}
   .pc.waking .pcicon svg{stroke:var(--warn)}
+  .pc.closing .pcicon{border-color:var(--off);animation:pulseRed 1.4s infinite}
+  .pc.closing .pcicon svg{stroke:var(--off)}
+  @keyframes pulseRed{0%,100%{box-shadow:0 0 0 0 rgba(229,83,75,.35)}50%{box-shadow:0 0 0 14px rgba(229,83,75,0)}}
   @keyframes pulse{0%,100%{box-shadow:0 0 0 0 rgba(240,180,41,.35)}50%{box-shadow:0 0 0 14px rgba(240,180,41,0)}}
   .pcstate{font-size:22px;font-weight:650}
   .pcsub{color:var(--muted);font-size:13px;margin-top:6px;min-height:18px}
@@ -108,7 +115,8 @@
 
     <div class="chips">
       <div class="chip"><span id="dotBroker" class="dot wait"></span><span id="txtBroker">Bulut: bağlanıyor</span></div>
-      <div class="chip"><span id="dotEsp" class="dot"></span><span id="txtEsp">ESP32: bilinmiyor</span></div>
+      <div class="chip"><span id="dotEsp" class="dot"></span><span id="txtEsp">ESP32: ?</span></div>
+      <div class="chip"><span id="dotAgent" class="dot"></span><span id="txtAgent">PC ajanı: ?</span></div>
     </div>
 
     <div class="card pc" id="pcCard">
@@ -121,6 +129,8 @@
       <div class="pcsub" id="pcSub">Durum bekleniyor…</div>
       <div class="actions">
         <button id="wakeBtn" class="wakebtn" disabled>Bilgisayarı Aç</button>
+        <button id="shutdownBtn" class="wakebtn danger hidden" disabled>Bilgisayarı Kapat</button>
+        <button id="cancelBtn" class="wakebtn ghost hidden">Kapatmayı İptal Et</button>
         <button id="checkBtn" class="ghost" disabled>Durumu Yenile</button>
       </div>
     </div>
@@ -138,6 +148,8 @@
   const $ = id => document.getElementById(id);
   const STORE_KEY = "evpc_conn";
   const WAKE_TIMEOUT_MS = 180000;
+  const SHUTDOWN_DELAY_S = 10;          // PC ajanındaki ile aynı
+  const SHUTDOWN_TIMEOUT_MS = 180000;
 
   let client = null;
   let cfg = null;
@@ -145,6 +157,14 @@
   let pcOn = null;
   let wakeTimer = null;
   let waking = false;
+  let agentOnline = false;
+  let shuttingDown = false;
+  let shutdownDeadline = 0;
+  let shutdownTick = null;
+  let shutdownTimer = null;
+  let ackTimer = null;
+  let armed = false;
+  let armTimer = null;
 
   // ---- depolama (bazı ortamlarda localStorage çalışmayabilir) ----
   const store = {
@@ -182,9 +202,23 @@
     renderPc();
   }
 
+  function setAgent(online){
+    agentOnline = online;
+    $("dotAgent").className = "dot " + (online ? "ok" : "off");
+    $("txtAgent").textContent = online ? "PC ajanı: açık" : "PC ajanı: kapalı";
+    updateButtons();
+  }
+
   function renderPc(){
     const card = $("pcCard");
-    card.classList.remove("on","off","waking");
+    card.classList.remove("on","off","waking","closing");
+    if (shuttingDown && pcOn !== false){
+      card.classList.add("closing");
+      const left = Math.max(0, Math.ceil((shutdownDeadline - Date.now()) / 1000));
+      $("pcState").textContent = "Kapanıyor…";
+      $("pcSub").textContent = left > 0 ? `${left} saniye içinde kapanacak` : "Windows kapanıyor, bekleniyor…";
+      return;
+    }
     if (waking && pcOn !== true){
       card.classList.add("waking");
       $("pcState").textContent = "Açılıyor…";
@@ -206,11 +240,49 @@
   }
 
   function updateButtons(){
-    const ready = client && client.connected && espOnline;
-    $("wakeBtn").disabled = !ready || waking;
-    $("checkBtn").disabled = !ready;
-    $("wakeBtn").textContent = waking ? "Açılıyor…" : (pcOn ? "Zaten açık" : "Bilgisayarı Aç");
-    if (pcOn) $("wakeBtn").disabled = true;
+    const conn = !!(client && client.connected);
+    const showShutdown = pcOn === true && !shuttingDown;
+
+    $("wakeBtn").classList.toggle("hidden", showShutdown || shuttingDown);
+    $("wakeBtn").disabled = !conn || !espOnline || waking;
+    $("wakeBtn").textContent = waking ? "Açılıyor…" : "Bilgisayarı Aç";
+
+    $("shutdownBtn").classList.toggle("hidden", !showShutdown);
+    $("shutdownBtn").disabled = !conn || !agentOnline;
+    $("shutdownBtn").classList.toggle("armed", armed);
+    $("shutdownBtn").textContent = !agentOnline ? "Kapatma için PC ajanı gerekli"
+                                 : armed ? "Emin misin? Tekrar bas" : "Bilgisayarı Kapat";
+
+    $("cancelBtn").classList.toggle("hidden", !shuttingDown);
+    $("cancelBtn").disabled = !conn || !agentOnline;
+
+    $("checkBtn").disabled = !conn || !espOnline;
+  }
+
+  function disarm(){
+    armed = false;
+    if (armTimer){ clearTimeout(armTimer); armTimer = null; }
+    updateButtons();
+  }
+
+  function startShutdown(){
+    shuttingDown = true;
+    shutdownDeadline = Date.now() + SHUTDOWN_DELAY_S * 1000;
+    if (shutdownTick) clearInterval(shutdownTick);
+    shutdownTick = setInterval(renderPc, 1000);
+    if (shutdownTimer) clearTimeout(shutdownTimer);
+    shutdownTimer = setTimeout(() => {
+      if (pcOn !== false) log("Bilgisayar 3 dakikada kapanmadı gibi görünüyor.");
+      stopShutdown();
+    }, SHUTDOWN_TIMEOUT_MS);
+    renderPc(); updateButtons();
+  }
+
+  function stopShutdown(){
+    shuttingDown = false;
+    if (shutdownTick){ clearInterval(shutdownTick); shutdownTick = null; }
+    if (shutdownTimer){ clearTimeout(shutdownTimer); shutdownTimer = null; }
+    renderPc(); updateButtons();
   }
 
   function stopWaking(){
@@ -245,7 +317,7 @@
       firstConnectDone = true;
       setBroker("ok");
       log("Buluta bağlandı");
-      client.subscribe([topic("pc"), topic("esp"), topic("ack")], { qos: 1 });
+      client.subscribe([topic("pc"), topic("esp"), topic("ack"), topic("agent")], { qos: 1 });
     });
 
     client.on("reconnect", () => setBroker("wait"));
@@ -272,12 +344,24 @@
         const prev = pcOn;
         pcOn = msg === "on";
         if (pcOn && waking){ log("Bilgisayar açıldı"); stopWaking(); }
+        else if (!pcOn && shuttingDown){ log("Bilgisayar kapandı"); stopShutdown(); }
         else if (prev !== pcOn) log("Bilgisayar " + (pcOn ? "açık" : "kapalı"));
         renderPc(); updateButtons();
+      } else if (t === topic("agent")){
+        const was = agentOnline;
+        setAgent(msg === "online");
+        if (was !== agentOnline) log("PC ajanı " + (agentOnline ? "çevrimiçi" : "çevrimdışı"));
       } else if (t === topic("ack")){
         if (msg === "wake_sent") log("ESP32 uyandırma paketini gönderdi");
         else if (msg === "checked") log("Durum kontrol edildi");
-        else log("ESP32: " + msg);
+        else if (msg === "shutdown_scheduled"){
+          if (ackTimer){ clearTimeout(ackTimer); ackTimer = null; }
+          log(`Kapatma başladı, ${SHUTDOWN_DELAY_S} sn içinde kapanacak`);
+          startShutdown();
+        }
+        else if (msg === "shutdown_cancelled"){ log("Kapatma iptal edildi"); stopShutdown(); }
+        else if (msg.startsWith("shutdown_failed")) { log("Kapatma başarısız: " + msg.split(":").slice(1).join(":")); stopShutdown(); }
+        else log("Bilgi: " + msg);
       }
     });
   }
@@ -314,6 +398,27 @@
     }, WAKE_TIMEOUT_MS);
   });
 
+  $("shutdownBtn").addEventListener("click", () => {
+    if (!client || !client.connected || !agentOnline) return;
+    if (!armed){
+      armed = true;
+      updateButtons();
+      armTimer = setTimeout(disarm, 4000);
+      return;
+    }
+    disarm();
+    client.publish(topic("cmd"), "shutdown", { qos: 1 });
+    log("Kapatma komutu gönderildi");
+    if (ackTimer) clearTimeout(ackTimer);
+    ackTimer = setTimeout(() => { log("PC ajanı yanıt vermedi."); ackTimer = null; }, 8000);
+  });
+
+  $("cancelBtn").addEventListener("click", () => {
+    if (!client || !client.connected) return;
+    client.publish(topic("cmd"), "cancel_shutdown", { qos: 1 });
+    log("İptal komutu gönderildi");
+  });
+
   $("checkBtn").addEventListener("click", () => {
     if (!client || !client.connected) return;
     client.publish(topic("cmd"), "check", { qos: 1 });
@@ -323,7 +428,7 @@
   $("logoutBtn").addEventListener("click", () => {
     if (client){ try { client.end(true); } catch(e){} client = null; }
     store.clear();
-    espOnline = false; pcOn = null; stopWaking();
+    espOnline = false; agentOnline = false; pcOn = null; stopWaking(); stopShutdown(); disarm();
     $("pass").value = "";
     show("login");
   });
