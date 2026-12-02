@@ -1,6 +1,6 @@
 {
-  "name": "EvPC Kontrol",
-  "short_name": "EvPC",
+  "name": "WOL",
+  "short_name": "WOL",
   "description": "Ev bilgisayarını uzaktan uyandır ve durumunu gör",
   "lang": "tr",
   "start_url": "./",
