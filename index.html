@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<title>EvPC Kontrol</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<script src="https://unpkg.com/mqtt@5/dist/mqtt.min.js"></script>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --panel2:#1e222b; --line:#2a2f3a;
+    --text:#e8eaf0; --muted:#8a91a1; --accent:#4f8cff; --accent2:#3a6fe0;
+    --ok:#2ecc71; --off:#e5534b; --warn:#f0b429;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{
+    background:var(--bg);color:var(--text);
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    display:flex;justify-content:center;padding:24px 16px env(safe-area-inset-bottom);
+  }
+  .wrap{width:100%;max-width:420px}
+  h1{font-size:20px;margin:4px 0 20px;font-weight:650;letter-spacing:.2px;display:flex;align-items:center;justify-content:space-between}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:20px;margin-bottom:14px}
+  label{display:block;font-size:13px;color:var(--muted);margin:12px 0 6px}
+  input[type=text],input[type=password]{
+    width:100%;padding:12px 14px;border-radius:10px;border:1px solid var(--line);
+    background:var(--panel2);color:var(--text);font-size:15px;outline:none
+  }
+  input:focus{border-color:var(--accent)}
+  .row{display:flex;align-items:center;gap:8px;margin-top:14px;font-size:14px;color:var(--muted)}
+  button{
+    font:inherit;border:0;border-radius:12px;cursor:pointer;color:#fff;
+    background:var(--accent);padding:13px 16px;font-size:15px;font-weight:600;width:100%;
+    transition:background .15s,opacity .15s,transform .05s
+  }
+  button:hover{background:var(--accent2)}
+  button:active{transform:scale(.99)}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  button.ghost{background:transparent;border:1px solid var(--line);color:var(--text)}
+  button.ghost:hover{background:var(--panel2)}
+  button.small{width:auto;padding:7px 12px;font-size:13px;font-weight:500}
+  .err{color:var(--off);font-size:13px;margin-top:10px;min-height:18px}
+  details{margin-top:6px}
+  summary{cursor:pointer;color:var(--muted);font-size:13px;margin-top:12px}
+
+  .chips{display:flex;gap:8px;margin-bottom:14px}
+  .chip{flex:1;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 12px;font-size:13px;color:var(--muted);display:flex;align-items:center;gap:8px}
+  .dot{width:9px;height:9px;border-radius:50%;background:var(--muted);flex:none}
+  .dot.ok{background:var(--ok);box-shadow:0 0 8px var(--ok)}
+  .dot.off{background:var(--off)}
+  .dot.wait{background:var(--warn)}
+
+  .pc{text-align:center;padding:30px 20px 24px}
+  .pcicon{width:84px;height:84px;margin:0 auto 14px;border-radius:50%;display:grid;place-items:center;background:var(--panel2);border:2px solid var(--line);transition:all .3s}
+  .pcicon svg{width:40px;height:40px;stroke:var(--muted);transition:stroke .3s}
+  .pc.on .pcicon{border-color:var(--ok);box-shadow:0 0 24px rgba(46,204,113,.25)}
+  .pc.on .pcicon svg{stroke:var(--ok)}
+  .pc.off .pcicon{border-color:var(--off)}
+  .pc.off .pcicon svg{stroke:var(--off)}
+  .pc.waking .pcicon{border-color:var(--warn);animation:pulse 1.4s infinite}
+  .pc.waking .pcicon svg{stroke:var(--warn)}
+  @keyframes pulse{0%,100%{box-shadow:0 0 0 0 rgba(240,180,41,.35)}50%{box-shadow:0 0 0 14px rgba(240,180,41,0)}}
+  .pcstate{font-size:22px;font-weight:650}
+  .pcsub{color:var(--muted);font-size:13px;margin-top:6px;min-height:18px}
+  .actions{display:grid;gap:10px;margin-top:20px}
+  .wakebtn{padding:16px;font-size:17px}
+
+  .log{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:var(--muted);max-height:160px;overflow:auto;line-height:1.6}
+  .log div span{color:#5d6475;margin-right:6px}
+  .hidden{display:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- GİRİŞ EKRANI -->
+  <div id="login" class="hidden">
+    <h1>EvPC Kontrol</h1>
+    <div class="card">
+      <label for="host">MQTT sunucu adresi</label>
+      <input id="host" type="text" value="m0ee6e61.ala.eu-central-1.emqxsl.com" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <label for="user">Kullanıcı adı</label>
+      <input id="user" type="text" value="WEB" autocomplete="username" autocapitalize="off">
+      <label for="pass">Şifre</label>
+      <input id="pass" type="password" autocomplete="current-password">
+      <details>
+        <summary>Gelişmiş</summary>
+        <label for="prefix">Konu öneki (ESP32 kodundaki ile aynı)</label>
+        <input id="prefix" type="text" value="evpc" autocapitalize="off">
+        <label for="port">WebSocket (WSS) portu</label>
+        <input id="port" type="text" value="8084" inputmode="numeric">
+      </details>
+      <div class="row"><input id="remember" type="checkbox" checked><label for="remember" style="margin:0">Bu cihazda beni hatırla</label></div>
+      <div style="margin-top:18px"><button id="loginBtn">Bağlan</button></div>
+      <div id="loginErr" class="err"></div>
+    </div>
+  </div>
+
+  <!-- ANA EKRAN -->
+  <div id="main" class="hidden">
+    <h1>EvPC Kontrol <button id="logoutBtn" class="ghost small">Çıkış</button></h1>
+
+    <div class="chips">
+      <div class="chip"><span id="dotBroker" class="dot wait"></span><span id="txtBroker">Bulut: bağlanıyor</span></div>
+      <div class="chip"><span id="dotEsp" class="dot"></span><span id="txtEsp">ESP32: bilinmiyor</span></div>
+    </div>
+
+    <div class="card pc" id="pcCard">
+      <div class="pcicon">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>
+        </svg>
+      </div>
+      <div class="pcstate" id="pcState">Bilinmiyor</div>
+      <div class="pcsub" id="pcSub">Durum bekleniyor…</div>
+      <div class="actions">
+        <button id="wakeBtn" class="wakebtn" disabled>Bilgisayarı Aç</button>
+        <button id="checkBtn" class="ghost" disabled>Durumu Yenile</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div style="font-size:13px;color:var(--muted);margin-bottom:8px">Kayıt</div>
+      <div class="log" id="log"></div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const STORE_KEY = "evpc_conn";
+  const WAKE_TIMEOUT_MS = 180000;
+
+  let client = null;
+  let cfg = null;
+  let espOnline = false;
+  let pcOn = null;
+  let wakeTimer = null;
+  let waking = false;
+
+  // ---- depolama (bazı ortamlarda localStorage çalışmayabilir) ----
+  const store = {
+    get(){ try { return JSON.parse(localStorage.getItem(STORE_KEY) || "null"); } catch(e){ return null; } },
+    set(v){ try { localStorage.setItem(STORE_KEY, JSON.stringify(v)); } catch(e){} },
+    clear(){ try { localStorage.removeItem(STORE_KEY); } catch(e){} }
+  };
+
+  function log(msg){
+    const t = new Date().toLocaleTimeString("tr-TR",{hour:"2-digit",minute:"2-digit",second:"2-digit"});
+    const d = document.createElement("div");
+    d.innerHTML = `<span>${t}</span>`;
+    d.appendChild(document.createTextNode(msg));
+    $("log").prepend(d);
+    while ($("log").children.length > 50) $("log").lastChild.remove();
+  }
+
+  function show(screen){
+    $("login").classList.toggle("hidden", screen !== "login");
+    $("main").classList.toggle("hidden", screen !== "main");
+  }
+
+  function setBroker(state){
+    const dot = $("dotBroker"), txt = $("txtBroker");
+    dot.className = "dot " + (state === "ok" ? "ok" : state === "off" ? "off" : "wait");
+    txt.textContent = state === "ok" ? "Bulut: bağlı" : state === "off" ? "Bulut: bağlantı yok" : "Bulut: bağlanıyor";
+    updateButtons();
+  }
+
+  function setEsp(online){
+    espOnline = online;
+    $("dotEsp").className = "dot " + (online ? "ok" : "off");
+    $("txtEsp").textContent = online ? "ESP32: çevrimiçi" : "ESP32: çevrimdışı";
+    updateButtons();
+    renderPc();
+  }
+
+  function renderPc(){
+    const card = $("pcCard");
+    card.classList.remove("on","off","waking");
+    if (waking && pcOn !== true){
+      card.classList.add("waking");
+      $("pcState").textContent = "Açılıyor…";
+      $("pcSub").textContent = "Uyandırma paketi gönderildi, Windows'un açılması bekleniyor";
+      return;
+    }
+    if (pcOn === true){
+      card.classList.add("on");
+      $("pcState").textContent = "Açık";
+      $("pcSub").textContent = "Uzak masaüstüyle bağlanabilirsin";
+    } else if (pcOn === false){
+      card.classList.add("off");
+      $("pcState").textContent = "Kapalı";
+      $("pcSub").textContent = espOnline ? "Açmak için düğmeye bas" : "ESP32 çevrimdışı, komut iletilemez";
+    } else {
+      $("pcState").textContent = "Bilinmiyor";
+      $("pcSub").textContent = "Durum bekleniyor…";
+    }
+  }
+
+  function updateButtons(){
+    const ready = client && client.connected && espOnline;
+    $("wakeBtn").disabled = !ready || waking;
+    $("checkBtn").disabled = !ready;
+    $("wakeBtn").textContent = waking ? "Açılıyor…" : (pcOn ? "Zaten açık" : "Bilgisayarı Aç");
+    if (pcOn) $("wakeBtn").disabled = true;
+  }
+
+  function stopWaking(){
+    waking = false;
+    if (wakeTimer){ clearTimeout(wakeTimer); wakeTimer = null; }
+    renderPc(); updateButtons();
+  }
+
+  function topic(t){ return `${cfg.prefix}/${t}`; }
+
+  function connect(c){
+    cfg = c;
+    if (client){ try { client.end(true); } catch(e){} }
+    show("main");
+    setBroker("wait");
+    log("Buluta bağlanılıyor…");
+
+    const url = `wss://${cfg.host}:${cfg.port || 8084}/mqtt`;
+    client = mqtt.connect(url, {
+      username: cfg.user,
+      password: cfg.pass,
+      clientId: "evpc-web-" + Math.random().toString(16).slice(2, 10),
+      clean: true,
+      reconnectPeriod: 4000,
+      connectTimeout: 10000,
+      keepalive: 30
+    });
+
+    let firstConnectDone = false;
+
+    client.on("connect", () => {
+      firstConnectDone = true;
+      setBroker("ok");
+      log("Buluta bağlandı");
+      client.subscribe([topic("pc"), topic("esp"), topic("ack")], { qos: 1 });
+    });
+
+    client.on("reconnect", () => setBroker("wait"));
+    client.on("offline", () => setBroker("off"));
+    client.on("close", () => setBroker("off"));
+
+    client.on("error", err => {
+      const m = (err && err.message) || String(err);
+      log("Hata: " + m);
+      if (!firstConnectDone && /auth|Not authorized|Bad user/i.test(m)){
+        client.end(true);
+        store.clear();
+        show("login");
+        $("loginErr").textContent = "Kullanıcı adı veya şifre hatalı.";
+      }
+    });
+
+    client.on("message", (t, payload) => {
+      const msg = payload.toString().trim();
+      if (t === topic("esp")){
+        setEsp(msg === "online");
+        log("ESP32 " + (msg === "online" ? "çevrimiçi" : "çevrimdışı"));
+      } else if (t === topic("pc")){
+        const prev = pcOn;
+        pcOn = msg === "on";
+        if (pcOn && waking){ log("Bilgisayar açıldı"); stopWaking(); }
+        else if (prev !== pcOn) log("Bilgisayar " + (pcOn ? "açık" : "kapalı"));
+        renderPc(); updateButtons();
+      } else if (t === topic("ack")){
+        if (msg === "wake_sent") log("ESP32 uyandırma paketini gönderdi");
+        else if (msg === "checked") log("Durum kontrol edildi");
+        else log("ESP32: " + msg);
+      }
+    });
+  }
+
+  // ---- olaylar ----
+  $("loginBtn").addEventListener("click", () => {
+    const c = {
+      host: $("host").value.trim().replace(/^wss?:\/\//,"").replace(/[:/].*$/,""),
+      user: $("user").value.trim(),
+      pass: $("pass").value,
+      prefix: ($("prefix").value.trim() || "evpc").replace(/\/+$/,""),
+      port: parseInt($("port").value, 10) || 8084
+    };
+    if (!c.host || !c.user || !c.pass){
+      $("loginErr").textContent = "Tüm alanları doldur.";
+      return;
+    }
+    $("loginErr").textContent = "";
+    if ($("remember").checked) store.set(c); else store.clear();
+    connect(c);
+  });
+
+  $("pass").addEventListener("keydown", e => { if (e.key === "Enter") $("loginBtn").click(); });
+
+  $("wakeBtn").addEventListener("click", () => {
+    if (!client || !client.connected) return;
+    client.publish(topic("cmd"), "wake", { qos: 1 });
+    log("Uyandırma komutu gönderildi");
+    waking = true;
+    renderPc(); updateButtons();
+    wakeTimer = setTimeout(() => {
+      if (pcOn !== true) log("3 dakikada açılmadı. BIOS/ağ kartı ayarlarını kontrol et.");
+      stopWaking();
+    }, WAKE_TIMEOUT_MS);
+  });
+
+  $("checkBtn").addEventListener("click", () => {
+    if (!client || !client.connected) return;
+    client.publish(topic("cmd"), "check", { qos: 1 });
+    log("Durum soruldu");
+  });
+
+  $("logoutBtn").addEventListener("click", () => {
+    if (client){ try { client.end(true); } catch(e){} client = null; }
+    store.clear();
+    espOnline = false; pcOn = null; stopWaking();
+    $("pass").value = "";
+    show("login");
+  });
+
+  // ---- uygulama olarak kurulabilmesi için servis çalışanı ----
+  if ("serviceWorker" in navigator && location.protocol === "https:"){
+    navigator.serviceWorker.register("sw.js").catch(() => {});
+  }
+
+  // ---- telefonda uygulama açıldığında bağlantıyı tazele ----
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && client && !client.connected){
+      try { client.reconnect(); } catch(e){}
+    }
+  });
+
+  // ---- başlangıç ----
+  if (typeof mqtt === "undefined"){
+    show("login");
+    $("loginErr").textContent = "MQTT kütüphanesi yüklenemedi, internet bağlantını kontrol et.";
+    return;
+  }
+  const saved = store.get();
+  if (saved && saved.host && saved.user && saved.pass){
+    $("host").value = saved.host; $("user").value = saved.user; $("prefix").value = saved.prefix || "evpc"; $("port").value = saved.port || 8084;
+    connect(saved);
+  } else {
+    show("login");
+  }
+})();
+</script>
+</body>
+</html>
